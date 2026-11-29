@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -16,6 +17,7 @@ from app.domain import (
     FloorPoint,
     Identity,
     ObservationSource,
+    OrientationBin,
     WearableFix,
     WorldObservation,
 )
@@ -374,3 +376,111 @@ async def test_repeated_radar_updates_never_shrink_variance_below_calibration_fl
     pos_cov = np.array(ph.state_cov, dtype=np.float64).reshape(4, 4)[0:2, 0:2]
     min_eig = float(np.linalg.eigvalsh(pos_cov)[0])
     assert min_eig >= floor_m2 - 1e-9
+
+
+class _RecordingExtractor:
+    """Appearance-feature extractor that records which PHs it was asked about."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, ...]] = []
+
+    def extract(self, **kwargs: object) -> None:
+        emb = kwargs["observation_embedding"]
+        self.calls.append(tuple(emb) if emb else ())  # type: ignore[arg-type]
+        return None
+
+
+@pytest.mark.asyncio
+async def test_device_free_round_never_feeds_the_appearance_feature_extractor() -> None:
+    tracker, _ph_repo = await _make_tracker()
+    extractor = _RecordingExtractor()
+    tracker._appearance_feature_extractor = extractor  # type: ignore[assignment]
+
+    # A camera PH, then a radar round on it in the shared room.
+    await tracker.step(
+        observations=[_cam_obs(_T0, det_id="c1", cov_yy=0.04)],
+        now=_T0,
+        room_polygons=_ROOMS,
+        camera_room_map=_CAMERA_ROOMS,
+        room_names=_ROOM_NAMES,
+        camera_room_ids=_CAMERA_ROOM_IDS,
+    )
+    assert extractor.calls == [(1.0, 0.0, 0.0, 0.0)]
+
+    t1 = _T0 + timedelta(seconds=0.5)
+    res = await tracker.step(
+        observations=[_radar_obs("radar-living-1", t1)],
+        now=t1,
+        room_polygons=_ROOMS,
+        camera_room_map=_CAMERA_ROOMS,
+        room_names=_ROOM_NAMES,
+        camera_room_ids=_CAMERA_ROOM_IDS,
+    )
+    assert len(res.updated_phs) == 1
+    # The radar round carries no appearance, so the stored gallery mean is never
+    # re-presented to the classifier as a fresh observation.
+    assert extractor.calls == [(1.0, 0.0, 0.0, 0.0)]
+
+
+@pytest.mark.asyncio
+async def test_radar_born_ph_learns_appearance_like_a_new_ph_when_a_camera_first_sees_it() -> None:
+    tracker, ph_repo = await _make_tracker()
+
+    # Born and tracked by radar alone in the camera-free bathroom.
+    for i in range(12):
+        ts = _T0 + timedelta(seconds=i * 0.5)
+        await tracker.step(
+            observations=[_radar_obs("radar-bathroom-1", ts, x_m=6.3, y_m=2.5)],
+            now=ts,
+            room_polygons=_ROOMS,
+            camera_room_map=_CAMERA_ROOMS,
+            room_names=_ROOM_NAMES,
+            camera_room_ids=_CAMERA_ROOM_IDS,
+        )
+    (radar_ph,) = await ph_repo.list_open()
+    assert radar_ph.observation_count == 12
+    assert radar_ph.mean_quality == 0.0
+    assert radar_ph.gallery_mean is None
+
+    # The living-room camera sees the doorway: first visual observation.
+    t_cam = _T0 + timedelta(seconds=6.0)
+    first = dataclasses.replace(
+        _cam_obs(t_cam, det_id="c1", x_m=6.2, y_m=2.5, cov_yy=0.04),
+        orientation=OrientationBin.FRONT,
+        orientation_confidence=0.9,
+    )
+    await tracker.step(
+        observations=[first],
+        now=t_cam,
+        room_polygons=_ROOMS,
+        camera_room_map=_CAMERA_ROOMS,
+        room_names=_ROOM_NAMES,
+        camera_room_ids=_CAMERA_ROOM_IDS,
+    )
+    (ph,) = await ph_repo.list_open()
+    assert ph.ph_id == radar_ph.ph_id
+    # Seeded like a camera spawn, not averaged against the radar's zero quality.
+    assert ph.mean_quality == pytest.approx(first.quality)
+    assert ph.gallery_mean == pytest.approx([1.0, 0.0, 0.0, 0.0])
+
+    # The second camera embedding gets a young PH's weight (1/2), not the 1/100 floor that
+    # twelve radar observations would otherwise imply.
+    t_cam2 = t_cam + timedelta(seconds=0.2)
+    second = dataclasses.replace(
+        _cam_obs(t_cam2, det_id="c2", x_m=6.2, y_m=2.5, cov_yy=0.04),
+        embedding=[0.8, 0.6, 0.0, 0.0],
+        orientation=OrientationBin.FRONT,
+        orientation_confidence=0.9,
+    )
+    await tracker.step(
+        observations=[second],
+        now=t_cam2,
+        room_polygons=_ROOMS,
+        camera_room_map=_CAMERA_ROOMS,
+        room_names=_ROOM_NAMES,
+        camera_room_ids=_CAMERA_ROOM_IDS,
+    )
+    (ph,) = await ph_repo.list_open()
+    expected = np.array([0.9, 0.3, 0.0, 0.0])
+    expected /= np.linalg.norm(expected)
+    assert ph.gallery_mean == pytest.approx(expected.tolist(), abs=1e-6)

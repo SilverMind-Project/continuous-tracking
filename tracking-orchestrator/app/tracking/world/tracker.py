@@ -109,6 +109,37 @@ def _metadata_with_room(
     return merged
 
 
+# PH metadata key counting the PH's device-free (radar, LiDAR) observations. A device-free
+# update advances ``observation_count`` like any other, but ``observation_count`` also sets the
+# gallery EMA rate, so the appearance path counts camera observations only.
+_DEVICE_FREE_OBSERVATIONS_KEY = "device_free_observation_count"
+
+
+def _device_free_observations(ph: PersonHypothesis) -> int:
+    raw = ph.metadata.get(_DEVICE_FREE_OBSERVATIONS_KEY, 0)
+    return raw if isinstance(raw, int) and raw > 0 else 0
+
+
+def _visual_observation_count(ph: PersonHypothesis) -> int:
+    """Camera observations folded into *ph*; equals ``observation_count`` for camera-only PHs.
+
+    A PH born from a radar has hundreds of observations before a camera first sees it. Its
+    first embedding seeds ``gallery_mean`` and must be averaged like any young PH's
+    (``alpha = 1 / (n + 1)``), not frozen at the 1/100 floor an old PH gets.
+    """
+    return max(ph.observation_count - _device_free_observations(ph), 0)
+
+
+def _with_device_free_observation(
+    ph: PersonHypothesis | None, metadata: dict[str, object]
+) -> dict[str, object]:
+    merged = dict(metadata)
+    merged[_DEVICE_FREE_OBSERVATIONS_KEY] = (
+        _device_free_observations(ph) if ph is not None else 0
+    ) + 1
+    return merged
+
+
 def _best_primary_camera(
     source_detection_ids: tuple[str, ...],
     obs_by_det_id: dict[str, WorldObservation],
@@ -762,8 +793,9 @@ class WorldTracker:
                     cfg=cfg,
                 )
                 if appearance_decision.accept:
+                    visual_count = _visual_observation_count(ph)
                     new_gallery_mean = update_gallery_mean(
-                        ph.gallery_mean, obs.embedding, ph.observation_count
+                        ph.gallery_mean, obs.embedding, visual_count
                     )
                     new_prototypes = update_view_prototypes(
                         ph.view_prototypes,
@@ -771,7 +803,13 @@ class WorldTracker:
                         obs.embedding,
                         obs.orientation_confidence,
                     )
-                    new_mean_quality = 0.1 * obs.quality + 0.9 * ph.mean_quality
+                    # A radar-born PH's first camera observation seeds its quality, as a
+                    # camera spawn does, instead of averaging against the radar's zero.
+                    new_mean_quality = (
+                        obs.quality
+                        if visual_count == 0
+                        else 0.1 * obs.quality + 0.9 * ph.mean_quality
+                    )
                 else:
                     new_gallery_mean = ph.gallery_mean
                     new_prototypes = ph.view_prototypes
@@ -835,7 +873,13 @@ class WorldTracker:
                 ),
                 mean_quality=new_mean_quality,
                 view_prototypes=new_prototypes,
-                metadata=_metadata_with_room(ph.metadata, room_id, room_name),
+                metadata=(
+                    _with_device_free_observation(
+                        ph, _metadata_with_room(ph.metadata, room_id, room_name)
+                    )
+                    if obs.device_free
+                    else _metadata_with_room(ph.metadata, room_id, room_name)
+                ),
             )
             updated_phs.append(updated)
             ph_obs_meta[ph.ph_id] = (
@@ -843,7 +887,11 @@ class WorldTracker:
                 obs.bbox,
                 obs.detection_confidence,
             )
-            ph_obs_appearance[ph.ph_id] = (obs.orientation, obs.embedding, obs.quality)
+            if not obs.device_free:
+                # A device-free observation carries no appearance. Recording one would let the
+                # appearance-feature extractor re-present the PH's stored gallery mean as a
+                # fresh observation every device-free round.
+                ph_obs_appearance[ph.ph_id] = (obs.orientation, obs.embedding, obs.quality)
             ph_floor_calibrated[ph.ph_id] = obs.device_free or obs.floor_point.calibrated
             ph_confidence_meta[ph.ph_id] = (len(src_ids), obs.footpoint_reliable)
             # Map all source detection IDs (not just the representative) to this PH.
@@ -996,7 +1044,7 @@ class WorldTracker:
                     )
                     if revival_decision.accept:
                         new_gallery_mean = update_gallery_mean(
-                            closed.gallery_mean, obs.embedding, closed.observation_count
+                            closed.gallery_mean, obs.embedding, _visual_observation_count(closed)
                         )
                         new_prototypes_rev = update_view_prototypes(
                             closed.view_prototypes,
@@ -1024,7 +1072,13 @@ class WorldTracker:
                     active_cameras=closed.active_cameras | spawn_cameras,
                     closed_at=None,  # reopen
                     last_floor_speed_m_s=0.0,
-                    metadata=_metadata_with_room(closed.metadata, room_id, room_name),
+                    metadata=(
+                        _with_device_free_observation(
+                            closed, _metadata_with_room(closed.metadata, room_id, room_name)
+                        )
+                        if obs.device_free
+                        else _metadata_with_room(closed.metadata, room_id, room_name)
+                    ),
                     view_prototypes=new_prototypes_rev,
                 )
                 revived_ph_ids.add(closed.ph_id)
@@ -1105,7 +1159,13 @@ class WorldTracker:
                     height_sigma_m=obs.height_sigma_m,
                     active_cameras=spawn_cameras,
                     last_floor_speed_m_s=0.0,
-                    metadata=_metadata_with_room({}, room_id, room_name),
+                    metadata=(
+                        _with_device_free_observation(
+                            None, _metadata_with_room({}, room_id, room_name)
+                        )
+                        if obs.device_free
+                        else _metadata_with_room({}, room_id, room_name)
+                    ),
                     mean_quality=0.0 if obs.device_free else obs.quality,
                     view_prototypes=spawn_prototypes,
                 )
@@ -1119,7 +1179,8 @@ class WorldTracker:
                 obs.bbox,
                 obs.detection_confidence,
             )
-            ph_obs_appearance[new_ph.ph_id] = (obs.orientation, obs.embedding, obs.quality)
+            if not obs.device_free:
+                ph_obs_appearance[new_ph.ph_id] = (obs.orientation, obs.embedding, obs.quality)
             ph_floor_calibrated[new_ph.ph_id] = obs.device_free or obs.floor_point.calibrated
             if fusion_applies and obs.floor_point.calibrated:
                 camera_measurements[new_ph.ph_id] = [
