@@ -136,6 +136,7 @@ async def _init_pipeline(
     gait_bout_repo: InMemoryGaitBoutRepository | None = None,
     gallery_repo: InMemoryGalleryRepository | None = None,
     track_buf: PositionTrackBuffer | None = None,
+    round_lag_s: float = 0.0,
 ) -> tuple[FrameProcessingPipeline, list[dict[str, object]]]:
     published: list[dict[str, object]] = []
     _patch_pipeline_network(monkeypatch, published)
@@ -150,6 +151,8 @@ async def _init_pipeline(
             min_track_age_s=1.0,
             round_max_track_age_s=5.0,
             buffer_max_age_s=10.0,
+            # 0 unless a test is about the lag: the other tests drive rounds at sample times.
+            round_lag_s=round_lag_s,
         ),
     )
     pipeline = FrameProcessingPipeline(cfg)
@@ -417,4 +420,52 @@ async def test_world_round_lock_serializes_camera_and_device_free_rounds(
     )
     assert max_concurrent == 1
     assert isinstance(TrajectoryStage, type)
+    await pipeline.stop()
+
+
+@pytest.mark.asyncio
+async def test_round_lag_holds_samples_newer_than_the_delayed_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A radar sample waits until camera frames captured at the same instant can arrive.
+
+    The filter applies an older measurement without retrodiction, so a radar update taken at
+    the wall clock would put every in-flight camera frame of that PH out of order.
+    """
+    buf = PositionTrackBuffer(max_age_s=10.0, track_gap_s=2.0, max_tracks=16)
+    ph_repo = InMemoryPHRepository()
+    pipeline, published = await _init_pipeline(
+        "enabled",
+        monkeypatch=monkeypatch,
+        ph_repo=ph_repo,
+        track_buf=buf,
+        round_lag_s=1.0,
+    )
+    for dt_s in (0.0, 0.5, 1.0, 1.5):
+        buf.add(
+            AnonymousPositionObservation(
+                sensor_id="radar-bath-1",
+                sensor_track_id="t-bath",
+                measured_at=_T0 + timedelta(seconds=dt_s),
+                x_m=8.0,
+                y_m=2.5,
+                cov_m2=(0.04, 0.0, 0.0, 0.04),
+                calibration_residual_m=0.10,
+            )
+        )
+
+    # Wall clock 1.6 s: the delayed clock is 0.6 s, and the track is not yet 1 s old there.
+    assert await pipeline.run_device_free_round_once(now=_T0 + timedelta(seconds=1.6)) == 0
+    assert published == []
+
+    # Wall clock 2.2 s: the delayed clock is 1.2 s, so the 1.0 s sample is taken, not 1.5 s.
+    assert await pipeline.run_device_free_round_once(now=_T0 + timedelta(seconds=2.2)) == 1
+    (ph,) = await ph_repo.list_open()
+    assert ph.last_seen_at == _T0 + timedelta(seconds=1.0)
+    assert published[-1]["event_time"] == _T0 + timedelta(seconds=1.2)
+
+    # Wall clock 2.6 s: the 1.5 s sample is now behind the delayed clock.
+    assert await pipeline.run_device_free_round_once(now=_T0 + timedelta(seconds=2.6)) == 1
+    (ph,) = await ph_repo.list_open()
+    assert ph.last_seen_at == _T0 + timedelta(seconds=1.5)
     await pipeline.stop()

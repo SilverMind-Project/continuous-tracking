@@ -1206,13 +1206,17 @@ class FrameProcessingPipeline:
         cfg = self._config.position_sensor
         if cfg.mode == "off" or self._position_track_source is None:
             return 0
-        round_now = now or datetime.now(UTC)
+        # The round runs on the wall clock delayed by round_lag_s, so a radar sample never
+        # overtakes camera frames captured at the same instant that are still in flight.
+        round_now = (now or datetime.now(UTC)) - timedelta(seconds=cfg.round_lag_s)
+        latest_at = round_now if cfg.round_lag_s > 0.0 else None
 
         if cfg.mode == "shadow":
             peeked = self._position_track_source.peek_round_tracks(
                 now=round_now,
                 max_age_s=cfg.round_max_track_age_s,
                 min_track_age_s=cfg.min_track_age_s,
+                latest_at=latest_at,
             )
             fresh = [
                 track
@@ -1258,6 +1262,7 @@ class FrameProcessingPipeline:
             now=round_now,
             max_age_s=cfg.round_max_track_age_s,
             min_track_age_s=cfg.min_track_age_s,
+            latest_at=latest_at,
         )
         self._device_free_frame_seq += 1
         seq = self._device_free_frame_seq

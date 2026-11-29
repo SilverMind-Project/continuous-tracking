@@ -72,17 +72,28 @@ class PositionTrackSource(Protocol):
     """Source of anonymous position tracks for device-free tracker rounds."""
 
     def take_round_tracks(
-        self, *, now: datetime, max_age_s: float, min_track_age_s: float
+        self,
+        *,
+        now: datetime,
+        max_age_s: float,
+        min_track_age_s: float,
+        latest_at: datetime | None = None,
     ) -> Sequence[AnonymousPositionObservation]:
         """Return each confirmed track's newest sample not yet handed to a round.
 
         Consuming: a sample is returned at most once, so no Kalman update ever counts
-        the same measurement twice.
+        the same measurement twice. ``latest_at`` bounds the newest sample a round may take;
+        by default a small forward clock skew past ``now`` is allowed.
         """
         ...
 
     def peek_round_tracks(
-        self, *, now: datetime, max_age_s: float, min_track_age_s: float
+        self,
+        *,
+        now: datetime,
+        max_age_s: float,
+        min_track_age_s: float,
+        latest_at: datetime | None = None,
     ) -> Sequence[AnonymousPositionObservation]:
         """Return what ``take_round_tracks`` would return, without consuming it."""
         ...

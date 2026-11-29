@@ -95,3 +95,18 @@ def test_track_gap_resets_confirmation_age_and_max_tracks_evicts_oldest() -> Non
     buf.add(_obs(track_id="t-3", offset_s=7.0))
     assert len(buf) == 2
     assert ("radar-1", "t-1") not in buf._tracks
+
+
+def test_latest_at_bounds_the_newest_sample_instead_of_the_skew_allowance() -> None:
+    buf = PositionTrackBuffer(max_age_s=10.0, track_gap_s=2.0, max_tracks=8)
+    for offset_s in (0.0, 0.5, 1.0, 1.5):
+        buf.add(_obs(offset_s=offset_s, x_m=1.0 + offset_s))
+    now = _T0 + timedelta(seconds=1.2)
+
+    # Default: a 2 s forward skew allowance admits the 1.5 s sample.
+    (peeked,) = buf.peek_round_tracks(now=now, max_age_s=5.0, min_track_age_s=1.0)
+    assert peeked.measured_at == _T0 + timedelta(seconds=1.5)
+
+    # A delayed round clock takes nothing newer than itself.
+    (taken,) = buf.take_round_tracks(now=now, max_age_s=5.0, min_track_age_s=1.0, latest_at=now)
+    assert taken.measured_at == _T0 + timedelta(seconds=1.0)

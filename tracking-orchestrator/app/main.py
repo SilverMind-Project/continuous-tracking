@@ -784,6 +784,7 @@ def _build_position_sensor_config(s: Settings) -> PositionSensorConfig:
         buffer_max_age_s=p.as_float("buffer_max_age_s"),
         round_interval_s=p.as_float("round_interval_s"),
         round_max_track_age_s=p.as_float("round_max_track_age_s"),
+        round_lag_s=p.as_float("round_lag_s"),
         min_track_age_s=p.as_float("min_track_age_s"),
         track_gap_s=p.as_float("track_gap_s"),
         max_tracks=p.as_int("max_tracks"),

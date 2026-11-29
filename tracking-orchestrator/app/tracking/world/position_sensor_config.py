@@ -27,6 +27,14 @@ class PositionSensorConfig:
     round_interval_s: float = 0.5
     # A sample older than this is never handed to a round.
     round_max_track_age_s: float = 1.5
+    # Device-free rounds run on the clock delayed by this much. Camera frames reach the
+    # tracker about a second after capture, and the filter applies an older measurement
+    # without retrodiction (prediction is the identity for dt <= 0). Without the delay a radar
+    # round would advance a shared PH past camera frames still in flight, and each of those
+    # frames would pull a walking PH backward. Set it from the capture-to-tracker latency
+    # (cts_frame_end_to_end_latency_ms is an upper bound) and check
+    # worldtracker_out_of_order_observations_total once rounds are enabled.
+    round_lag_s: float = 1.0
     # A sensor track enters rounds only once it has existed this long: radar multipath
     # ghosts are mostly shorter-lived, and a ghost that spawned a PH would be a phantom person.
     min_track_age_s: float = 1.0
@@ -50,9 +58,12 @@ class PositionSensorConfig:
                 raise ValueError(f"position_sensor.{name} must be positive")
         if self.min_track_age_s < 0.0:
             raise ValueError("position_sensor.min_track_age_s must not be negative")
-        if self.round_max_track_age_s > self.buffer_max_age_s:
+        if self.round_lag_s < 0.0:
+            raise ValueError("position_sensor.round_lag_s must not be negative")
+        if self.round_lag_s + self.round_max_track_age_s > self.buffer_max_age_s:
             raise ValueError(
-                "position_sensor.round_max_track_age_s must not exceed buffer_max_age_s"
+                "position_sensor.round_lag_s + round_max_track_age_s must not exceed "
+                "buffer_max_age_s"
             )
         if self.max_tracks < 1:
             raise ValueError("position_sensor.max_tracks must be >= 1")

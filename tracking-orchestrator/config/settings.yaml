@@ -975,6 +975,9 @@ position_sensor:
   buffer_max_age_s: 10.0
   round_interval_s: 0.5
   round_max_track_age_s: 1.5
+  # Rounds run this far behind the wall clock so radar samples never overtake camera frames
+  # still in flight (capture to tracker is about 1 s live); the filter does not retrodict.
+  round_lag_s: 1.0
   # Radar ghost suppression: a track joins rounds only after it has existed this long.
   min_track_age_s: 1.0
   track_gap_s: 2.0

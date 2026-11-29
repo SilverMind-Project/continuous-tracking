@@ -86,30 +86,51 @@ class PositionTrackBuffer:
             samples.pop(0)
 
     def take_round_tracks(
-        self, *, now: datetime, max_age_s: float, min_track_age_s: float
+        self,
+        *,
+        now: datetime,
+        max_age_s: float,
+        min_track_age_s: float,
+        latest_at: datetime | None = None,
     ) -> Sequence[AnonymousPositionObservation]:
         """Return each confirmed track's newest unconsumed sample and mark it consumed."""
-        selected = self._select(now=now, max_age_s=max_age_s, min_track_age_s=min_track_age_s)
+        selected = self._select(
+            now=now, max_age_s=max_age_s, min_track_age_s=min_track_age_s, latest_at=latest_at
+        )
         for obs in selected:
             self._tracks[obs.track_key].consumed_through = obs.measured_at
         return selected
 
     def peek_round_tracks(
-        self, *, now: datetime, max_age_s: float, min_track_age_s: float
+        self,
+        *,
+        now: datetime,
+        max_age_s: float,
+        min_track_age_s: float,
+        latest_at: datetime | None = None,
     ) -> Sequence[AnonymousPositionObservation]:
         """Return what :meth:`take_round_tracks` would return, without consuming it."""
-        return self._select(now=now, max_age_s=max_age_s, min_track_age_s=min_track_age_s)
+        return self._select(
+            now=now, max_age_s=max_age_s, min_track_age_s=min_track_age_s, latest_at=latest_at
+        )
 
     def clear(self) -> None:
         """Drop every buffered track."""
         self._tracks.clear()
 
     def _select(
-        self, *, now: datetime, max_age_s: float, min_track_age_s: float
+        self,
+        *,
+        now: datetime,
+        max_age_s: float,
+        min_track_age_s: float,
+        latest_at: datetime | None,
     ) -> tuple[AnonymousPositionObservation, ...]:
         self._prune(now)
         oldest = now - timedelta(seconds=max_age_s)
-        newest_allowed = now + timedelta(seconds=_MAX_FUTURE_SKEW_S)
+        newest_allowed = (
+            latest_at if latest_at is not None else now + timedelta(seconds=_MAX_FUTURE_SKEW_S)
+        )
         selected: list[AnonymousPositionObservation] = []
         for state in self._tracks.values():
             candidates = [
