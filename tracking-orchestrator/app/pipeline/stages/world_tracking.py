@@ -6,7 +6,6 @@ Wires TransitDetector and RoomTransitionPublisher.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from datetime import datetime
 
@@ -164,7 +163,6 @@ class WorldTrackingStage(FrameStage):
         self._cc_assertion_default_quality = cc_assertion_default_quality
         self._cc_assertion_default_yaw_deg = cc_assertion_default_yaw_deg
         self._missing_room_binding_warnings: set[str] = set()
-        self._round_lock = asyncio.Lock()
 
     async def run(self, ctx: FrameContext) -> None:
         await self.run_many([ctx])
@@ -257,19 +255,20 @@ class WorldTrackingStage(FrameStage):
             else ()
         )
 
-        async with self._round_lock:
-            result = await self._tracker.step(
-                observations=observations_with_faces,
-                now=batch_time,
-                room_polygons=room_polygons,
-                camera_room_map=camera_room_map,
-                room_names=room_names,
-                face_anchors=all_face_anchors + shadow_face_anchors + template_anchors,
-                face_evidence=(face_evidence + template_evidence) or None,
-                low_band_observations=low_band_observations or None,
-                wearable_fixes=wearable_fixes or None,
-                camera_room_ids=room_ids_by_camera,
-            )
+        # Callers serialize rounds (FrameProcessingPipeline._world_round_lock), so camera and
+        # device-free rounds never interleave inside WorldTracker.step.
+        result = await self._tracker.step(
+            observations=observations_with_faces,
+            now=batch_time,
+            room_polygons=room_polygons,
+            camera_room_map=camera_room_map,
+            room_names=room_names,
+            face_anchors=all_face_anchors + shadow_face_anchors + template_anchors,
+            face_evidence=(face_evidence + template_evidence) or None,
+            low_band_observations=low_band_observations or None,
+            wearable_fixes=wearable_fixes or None,
+            camera_room_ids=room_ids_by_camera,
+        )
 
         # Every execution path reaches the tracker through this method, so feeding the template
         # buffer here is the per-round side effect for all of them.
@@ -348,16 +347,15 @@ class WorldTrackingStage(FrameStage):
             if self._wearable_fix_source is not None
             else ()
         )
-        async with self._round_lock:
-            result = await self._tracker.step(
-                observations=observations,
-                now=now,
-                room_polygons=room_polygons,
-                camera_room_map=camera_room_map,
-                room_names=room_names,
-                wearable_fixes=wearable_fixes or None,
-                camera_room_ids=room_ids_by_camera,
-            )
+        result = await self._tracker.step(
+            observations=observations,
+            now=now,
+            room_polygons=room_polygons,
+            camera_room_map=camera_room_map,
+            room_names=room_names,
+            wearable_fixes=wearable_fixes or None,
+            camera_room_ids=room_ids_by_camera,
+        )
         await self._publish_transit_events(result, now)
         if not contexts:
             return
