@@ -102,7 +102,8 @@ def test_transform_floor_plan_and_sensor_local_yaw_rotation() -> None:
     assert emitted_fp.floor_plan_id == "fp-main"
     assert emitted_fp.cov_xx_m2 == pytest.approx(0.04)
 
-    # 90 deg CCW rotation: (x=1.0, y=0.5) -> (-0.5, 1.0), plus mount (2.0, 3.0) -> (1.5, 4.0).
+    # Yaw 90 faces the plan's bottom edge (clockwise as drawn, since plan y points down):
+    # (ahead 1.0, right 0.5) -> (-0.5, +1.0), plus mount (2.0, 3.0) -> (1.5, 4.0).
     # Covariance R @ [[0.09, 0.01], [0.01, 0.01]] @ R^T -> [[0.01, -0.01], [-0.01, 0.09]].
     local_report = AnonymousPositionTrackReport(
         sensor_id="radar-bath-1",
@@ -123,6 +124,41 @@ def test_transform_floor_plan_and_sensor_local_yaw_rotation() -> None:
     assert emitted_local.cov_xy_m2 == pytest.approx(-0.01)
     assert emitted_local.cov_yy_m2 == pytest.approx(0.09)
     assert emitted_local.speed_m_s == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(
+    ("yaw_deg", "local_xy", "expected_mm"),
+    [
+        # Yaw 0 faces the plan's right edge; the sensor's right is toward the bottom edge.
+        (0.0, (1.0, 0.0), (3000, 3000)),
+        (0.0, (0.0, 1.0), (2000, 4000)),
+        # Yaw 90 faces the bottom edge; the sensor's right is toward the left edge.
+        (90.0, (1.0, 0.0), (2000, 4000)),
+        (90.0, (0.0, 1.0), (1000, 3000)),
+        # Yaw -90 faces the top edge; the sensor's right is toward the right edge.
+        (-90.0, (1.0, 0.0), (2000, 2000)),
+        (-90.0, (0.0, 1.0), (3000, 3000)),
+    ],
+)
+def test_sensor_local_axes_and_yaw_convention(
+    yaw_deg: float, local_xy: tuple[float, float], expected_mm: tuple[int, int]
+) -> None:
+    """Pin the documented frame: x ahead, y to the sensor's right, yaw clockwise on the plan."""
+    sensor = _site(yaw_deg=yaw_deg).position_sensor("radar-bath-1")
+    assert sensor is not None
+    report = AnonymousPositionTrackReport(
+        sensor_id="radar-bath-1",
+        sensor_track_id="t-axes",
+        measured_at=_T0,
+        x_m=local_xy[0],
+        y_m=local_xy[1],
+        cov_xx_m2=0.04,
+        cov_xy_m2=0.0,
+        cov_yy_m2=0.04,
+        frame="sensor_local",
+    )
+    emitted = transform_position_track(report, sensor, site_floor_plan_id="fp-main")
+    assert (emitted.x_mm, emitted.y_mm) == expected_mm
 
 
 def test_transform_rejects_missing_yaw_non_pd_cov_and_wrong_floor_plan() -> None:

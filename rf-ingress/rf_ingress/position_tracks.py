@@ -5,6 +5,22 @@ on ``position.tracks`` under field ``"track"``, trimmed with ``XADD ... MINID ~ 
 Tracks may arrive either already in the shared floor-plan frame (``frame="floor_plan"``) or
 in the sensor's local frame (``frame="sensor_local"``), where the registered pose rotates both
 coordinates and the 2x2 covariance matrix into the household floor frame.
+
+Frame conventions (seen from above, metres):
+
+- ``floor_plan``: origin at the plan's top-left corner, ``x`` toward the right edge, ``y``
+  toward the bottom edge, as Cognitive Companion draws the plan.
+- ``sensor_local``: origin at the sensor, ``x`` along the boresight (straight ahead), ``y``
+  toward the sensor's right. This is the plan's own handedness, so a rotation alone maps it.
+- ``yaw_deg``: the boresight's bearing on the plan, measured from the plan's ``+x`` axis
+  toward ``+y``, which is clockwise as drawn. 0 faces the right edge, 90 the bottom edge.
+
+Radar firmware usually reports ``(lateral, range)``: TI people-tracking targets and
+HLK-LD2450 targets put the boresight on their ``y`` axis. A gateway maps that to
+``sensor_local`` as ``x = range`` and ``y = lateral`` when lateral is positive to the sensor's
+right, or ``y = -lateral`` when it is positive to the left. Confirm the sign at mounting by
+standing to the sensor's right and checking the reported point lands on that side of the
+sensor on the floor plan.
 """
 
 from __future__ import annotations
@@ -69,7 +85,12 @@ def transform_position_track(
     *,
     site_floor_plan_id: str | None,
 ) -> EmittedPositionTrack:
-    """Validate *report* and transform it into the household floor-plan frame."""
+    """Validate *report* and transform it into the household floor-plan frame.
+
+    ``sensor_local`` reports are rotated by the registered ``yaw_deg`` and translated by the
+    mount position (see the module docstring for the axis conventions). The covariance is
+    rotated with the same matrix, ``R Sigma R^T``.
+    """
     if not is_valid_sensor_id(report.sensor_id) or not report.sensor_track_id:
         raise PositionTrackDropError(
             PositionTrackDropReason.MALFORMED_INPUT,
