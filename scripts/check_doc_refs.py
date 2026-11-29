@@ -160,7 +160,9 @@ def resolves(token: str, root: Path, names: set[str], doc: Path) -> bool | None:
     local_bases = [doc.parent, *[p for p in doc.parents if (p / "SKILL.md").is_file()]]
     if any((base / token).exists() for base in local_bases):
         return True
-    if any((skill / token).exists() for skill in (root / ".claude" / "skills").glob("*")):
+    if any(
+        (skill / token).exists() for skill in (root / ".claude" / "skills").glob("*")
+    ):
         return True
     if "/" not in token:
         return token in names
@@ -209,13 +211,17 @@ def check(root: Path) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument(
+        "--root", type=Path, default=Path(__file__).resolve().parents[1]
+    )
     args = parser.parse_args()
     problems = check(args.root.resolve())
     for p in problems:
         sys.stdout.write(f"{p}: no such file\n")
     if problems:
-        sys.stderr.write(f"{len(problems)} dead file reference(s) in instruction files\n")
+        sys.stderr.write(
+            f"{len(problems)} dead file reference(s) in instruction files\n"
+        )
         return 1
     return 0
 
