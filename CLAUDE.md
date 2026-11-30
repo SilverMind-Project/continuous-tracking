@@ -96,6 +96,9 @@ Siblings: `../cognitive-companion/` (BFF, its own CLAUDE.md), `../triton-shared/
   commits. Overturned identities publish an `IdentityRevision` on `tracking.revisions`.
 - Use the project venv at `tracking-orchestrator/.venv/`, never system Python. Markdown has no
   em-dashes.
+- Never commit machine IP addresses, MAC addresses, PC names/hostnames, SSH host aliases, build
+  account names, or local Windows paths into git (use RFC 5737 `192.0.2.x` and placeholders in
+  docs/tests).
 
 ## Cross-repository contracts
 
@@ -140,12 +143,14 @@ Run before every PR. CI runs the same checks.
 
 ```bash
 make check        # Python: ruff check + ruff format --check + mypy + import-linter + pytest (fast local gate)
-make check-all    # Python + Go (golangci-lint + go test -race + go build) + buf lint + wear-check
+make check-all    # Python + Go (golangci-lint + go test -race + go build) + buf lint + wear-check + wear-probe-check
 make ci           # Authoritative gate: check-all + every integration-marked test (requires Docker)
 make install-hooks  # Install the git pre-commit hooks (once per clone; includes the em-dash check)
 make check-md       # Markdown has no em-dashes (also in make check and CI)
 make docs-check     # Instruction files name only files that exist (also in make check)
 ```
+
+For Wear OS Android APKs (`wear-companion`, `wear-uwb-probe`), pure-Kotlin `:core` checks run on Linux via `make wear-check` and `make wear-probe-check`, while Android APK builds run on the Windows build host via `../cognitive-companion/scripts/ccwin wear-build [--allow-dirty] [--probe]` (see `.claude/skills/wear-companion/SKILL.md` and the machine-wide `windows-build-pc` skill; use `--wake`/`--shutdown-if-woke` only when explicitly authorized by the owner).
 
 **`make ci` is the authoritative gate.** `make check` is the fast local gate; `make check-all` adds Go and proto validation. `make ci` additionally runs `make test-integration` (`pytest -m integration tests`), which proves C1/C2 (WorldTracker end-to-end) and T5 (PH repository parity) against a testcontainer Postgres. These proofs must pass before merging any change to the tracker or storage layer. CI's `python-test` job runs the same two targets, `make test` and `make test-integration`, and `tests/contracts/test_ci_workflow_paths.py` fails if the workflow names a file that does not exist.
 
